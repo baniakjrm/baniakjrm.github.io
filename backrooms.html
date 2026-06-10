@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Backrooms — Level 0</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#9e9150;}
+  canvas{display:block;}
+  #overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    background:radial-gradient(ellipse at 50% 40%, rgba(60,52,18,.45), rgba(22,19,6,.8));
+    cursor:pointer;user-select:none;z-index:10;}
+  .card{text-align:center;color:#e8d98a;font-family:"Courier New",monospace;padding:34px 48px;
+    border:1px solid rgba(232,217,138,.35);background:rgba(28,24,8,.55);box-shadow:0 0 70px rgba(0,0,0,.5);}
+  .card h1{margin:0 0 6px;font-size:34px;letter-spacing:10px;font-weight:700;}
+  .card .sub{font-size:11px;letter-spacing:3px;opacity:.7;margin-bottom:22px;}
+  .card .keys{font-size:13px;line-height:1.9;opacity:.9;}
+  .card .enter{margin-top:22px;font-size:13px;letter-spacing:2px;animation:blink 1.6s infinite;}
+  @keyframes blink{0%,100%{opacity:.9}50%{opacity:.2}}
+  #vignette{position:fixed;inset:0;pointer-events:none;z-index:4;
+    background:radial-gradient(ellipse at center, transparent 55%, rgba(30,24,4,.38) 100%);}
+  #hud{position:fixed;left:12px;bottom:10px;z-index:5;color:rgba(46,38,8,.6);
+    font:12px "Courier New",monospace;letter-spacing:1px;pointer-events:none;
+    text-shadow:0 1px 0 rgba(255,255,210,.25);}
+</style>
+</head>
+<body>
+<div id="overlay">
+  <div class="card">
+    <h1>BACKROOMS</h1>
+    <div class="sub">LEVEL 0 &mdash; YOU NOCLIPPED OUT OF REALITY</div>
+    <div class="keys">W A S D &mdash; walk<br>MOUSE &mdash; look<br>SHIFT &mdash; run<br>ESC &mdash; pause</div>
+    <div class="enter">[ CLICK TO ENTER ]</div>
+  </div>
+</div>
+<div id="vignette"></div>
+<div id="hud"></div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.161.0/build/three.module.min.js';
+
+/* ============================== config ============================== */
+const S=2;                       // cell size (m)
+const N=16;                      // cells per chunk side
+const CS=N*S;                    // chunk size (m)
+const WALL_H=3.0, WALL_T=0.25, HT=WALL_T/2;
+const COL_HW=0.26;               // half-width of freestanding columns
+const PLAYER_R=0.3, EYE=1.62;
+const LOAD_R=2, UNLOAD_R=3, GEN_BUDGET=2;
+const FOG_NEAR=4, FOG_FAR=46;
+const SEED=(Math.random()*0xffffffff)>>>0;
+console.log('backrooms seed:',SEED);
+
+/* =============================== rng ================================ */
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function hash(){let h=SEED^0x9E3779B9;for(let i=0;i<arguments.length;i++){let v=arguments[i]|0;v=Math.imul(v^v>>>16,0x85EBCA6B);v^=v>>>13;v=Math.imul(v,0xC2B2AE35);h=(Math.imul(h^v,0x27D4EB2F))^(h>>>15);}h^=h>>>16;return h>>>0;}
+const fdiv=(a,b)=>Math.floor(a/b);
+
+/* ========================= world generation =========================
+Grid of S-sized cells. Walls live on cell edges, axis-aligned:
+  V(i,k): wall on line x=i*S, spanning z from k*S to (k+1)*S
+  H(i,k): wall on line z=k*S, spanning x from i*S to (i+1)*S
+Each chunk owns V edges with i in [cx*N, cx*N+N-1] and H edges with
+k in [cz*N, cz*N+N-1], so its WEST column / NORTH row of edges are the
+shared chunk borders (the neighbour's east/south borders are owned by
+the neighbour and generated identically there — pure functions of the
+seed and coordinates, nothing is remembered after unload).
+
+Passability guarantees:
+ - every chunk border line keeps at least one open edge (borderLine
+   always starts with a gap);
+ - inside a chunk, a union-find pass knocks doorways through walls
+   until all non-solid cells form a single connected region;
+ - therefore the whole infinite plane is one connected labyrinth, and
+   the narrowest possible gap is one cell minus wall ends: 1.75 m. */
+
+// one shared border line of N edges; the leading gap guarantees an opening
+function borderLine(tag,a,b){
+  const rng=mulberry32(hash(tag,a,b));
+  const arr=new Uint8Array(N);
+  let pos=1+Math.floor(rng()*4);
+  while(pos<N){
+    let len=2+Math.floor(rng()*6);
+    while(len-->0&&pos<N)arr[pos++]=1;
+    pos+=1+Math.floor(rng()*4);
+  }
+  return arr;
+}
+
+function genChunkData(cx,cz){
+  const v=new Uint8Array(N*N), h=new Uint8Array(N*N);      // [li*N+lk]
+  const solid=new Uint8Array(N*N), col=new Uint8Array(N*N);
+  const lights=[];
+  const rng=mulberry32(hash(7,cx,cz));
+
+  // shared borders: west column of V edges, north row of H edges
+  const west=borderLine(11,cx,cz);
+  for(let k=0;k<N;k++) v[k]=west[k];
+  const north=borderLine(13,cx,cz);
+  for(let i=0;i<N;i++) h[i*N]=north[i];
+
+  // interior wall runs: straight segments that start/stop in odd places
+  const runs=12+Math.floor(rng()*5);
+  for(let r=0;r<runs;r++){
+    const vert=rng()<0.5;
+    const len=3+Math.floor(rng()*8);
+    if(vert){
+      const li=1+Math.floor(rng()*(N-1));
+      let lk=Math.floor(rng()*N);
+      for(let j=0;j<len&&lk<N;j++,lk++) if(rng()>=0.14) v[li*N+lk]=1;
+    }else{
+      const lk=1+Math.floor(rng()*(N-1));
+      let li=Math.floor(rng()*N);
+      for(let j=0;j<len&&li<N;j++,li++) if(rng()>=0.14) h[li*N+lk]=1;
+    }
+  }
+  // lone stub walls
+  const stubs=3+Math.floor(rng()*5);
+  for(let r=0;r<stubs;r++){
+    if(rng()<0.5) v[(1+Math.floor(rng()*(N-1)))*N+Math.floor(rng()*N)]=1;
+    else h[Math.floor(rng()*N)*N+(1+Math.floor(rng()*(N-1)))]=1;
+  }
+  // solid pillar cells (kept off the border ring so chunk borders always
+  // open into walkable cells)
+  const pillars=2+Math.floor(rng()*3);
+  for(let p=0;p<pillars;p++){
+    const li=1+Math.floor(rng()*(N-2)), lk=1+Math.floor(rng()*(N-2));
+    if(solid[li*N+lk])continue;
+    solid[li*N+lk]=1;
+    v[li*N+lk]=1; v[(li+1)*N+lk]=1; h[li*N+lk]=1; h[li*N+lk+1]=1;
+  }
+
+  // connectivity repair: union open neighbours, then knock down random
+  // interior walls (Kruskal-style) until every walkable cell connects
+  const par=new Int32Array(N*N);
+  for(let i=0;i<N*N;i++)par[i]=i;
+  const find=x=>{while(par[x]!==x){par[x]=par[par[x]];x=par[x];}return x;};
+  const uni=(a,b)=>{par[find(a)]=find(b);};
+  for(let li=0;li<N;li++)for(let lk=0;lk<N;lk++){
+    const c=li*N+lk;
+    if(solid[c])continue;
+    if(li+1<N&&!solid[(li+1)*N+lk]&&!v[(li+1)*N+lk]) uni(c,(li+1)*N+lk);
+    if(lk+1<N&&!solid[c+1]&&!h[li*N+lk+1]) uni(c,c+1);
+  }
+  const cand=[]; // groups of 5: type(0=V,1=H), edge li, edge lk, cellA, cellB
+  for(let li=0;li<N;li++)for(let lk=0;lk<N;lk++){
+    const c=li*N+lk;
+    if(solid[c])continue;
+    if(li+1<N&&!solid[(li+1)*N+lk]&&v[(li+1)*N+lk]) cand.push(0,li+1,lk,c,(li+1)*N+lk);
+    if(lk+1<N&&!solid[c+1]&&h[li*N+lk+1]) cand.push(1,li,lk+1,c,c+1);
+  }
+  const m=cand.length/5;
+  for(let i=m-1;i>0;i--){
+    const j=Math.floor(rng()*(i+1));
+    for(let t=0;t<5;t++){const tmp=cand[i*5+t];cand[i*5+t]=cand[j*5+t];cand[j*5+t]=tmp;}
+  }
+  for(let i=0;i<m;i++){
+    const a=cand[i*5+3], b=cand[i*5+4];
+    if(find(a)!==find(b)){
+      if(cand[i*5]===0) v[cand[i*5+1]*N+cand[i*5+2]]=0;
+      else h[cand[i*5+1]*N+cand[i*5+2]]=0;
+      uni(a,b);
+    }
+  }
+
+  // freestanding columns, only at vertices with no attached walls so they
+  // can never pinch a doorway shut
+  for(let t=0;t<10;t++){
+    const li=1+Math.floor(rng()*(N-1)), lk=1+Math.floor(rng()*(N-1));
+    if(v[li*N+lk]||v[li*N+lk-1]||h[li*N+lk]||h[(li-1)*N+lk])continue;
+    col[li*N+lk]=1;
+  }
+
+  // fluorescent panel grid (aligned across chunks), some panels dead
+  for(let a=0;a<N;a+=4)for(let b=0;b<N;b+=4){
+    const li=a+2, lk=b+2;
+    const on=rng()>=0.12, horiz=rng()<0.5;
+    if(!on||solid[li*N+lk])continue;
+    lights.push(li,lk,horiz?1:0);
+  }
+  return {v,h,solid,col,lights};
+}
+
+/* ====================== rendering: scene setup ====================== */
+const scene=new THREE.Scene();
+scene.fog=new THREE.Fog(0xb3a55d,FOG_NEAR,FOG_FAR);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.05,80);
+camera.rotation.order='YXZ';
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setClearColor(0xb3a55d);
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xfff1c4,0x615733,1.15));
+scene.add(new THREE.AmbientLight(0xfff6d8,0.35));
+const MAXA=Math.min(8,renderer.capabilities.getMaxAnisotropy());
+
+/* ===================== procedural canvas textures ==================== */
+function makeTex(size,draw){
+  const c=document.createElement('canvas');c.width=c.height=size;
+  const g=c.getContext('2d');draw(g,size);
+  const t=new THREE.CanvasTexture(c);
+  t.wrapS=t.wrapT=THREE.RepeatWrapping;
+  t.colorSpace=THREE.SRGBColorSpace;
+  t.anisotropy=MAXA;
+  return t;
+}
+const wallTex=makeTex(128,(g,s)=>{ // moldy yellow wallpaper, faint stripes
+  const img=g.createImageData(s,s),d=img.data;
+  for(let y=0;y<s;y++)for(let x=0;x<s;x++){
+    const i=(y*s+x)*4;
+    const stripe=Math.sin(x/s*Math.PI*16)*5+Math.sin(x/s*Math.PI*48)*2;
+    const nz=(Math.random()-0.5)*9;
+    d[i]=201+stripe+nz; d[i+1]=180+stripe+nz; d[i+2]=98+stripe*0.8+nz; d[i+3]=255;
+  }
+  g.putImageData(img,0,0);
+});
+const floorTex=makeTex(128,(g,s)=>{ // damp mustard carpet
+  const img=g.createImageData(s,s),d=img.data,T=Math.PI*2;
+  for(let y=0;y<s;y++)for(let x=0;x<s;x++){
+    const i=(y*s+x)*4;
+    const blotch=Math.sin(x/s*T*3)*Math.sin(y/s*T*4)*7+Math.sin(x/s*T*7+1.3)*Math.sin(y/s*T*5)*5;
+    const nz=(Math.random()-0.5)*24;
+    d[i]=124+blotch+nz; d[i+1]=112+blotch+nz; d[i+2]=60+blotch*0.7+nz*0.6; d[i+3]=255;
+  }
+  g.putImageData(img,0,0);
+});
+const ceilTex=makeTex(128,(g,s)=>{ // drop-ceiling tiles, 1m grid
+  g.fillStyle='#d6d0b4';g.fillRect(0,0,s,s);
+  const img=g.getImageData(0,0,s,s),d=img.data;
+  for(let y=0;y<s;y++)for(let x=0;x<s;x++){
+    const i=(y*s+x)*4,nz=(Math.random()-0.5)*10;
+    d[i]+=nz;d[i+1]+=nz;d[i+2]+=nz;
+    if(x%64<2||y%64<2){d[i]=176;d[i+1]=170;d[i+2]=146;}
+  }
+  g.putImageData(img,0,0);
+});
+const lightTex=makeTex(64,(g,s)=>{ // fluorescent panel with frame
+  g.fillStyle='#b9b6a4';g.fillRect(0,0,s,s);
+  g.fillStyle='#fffbe0';g.fillRect(3,3,s-6,s-6);
+  const grd=g.createRadialGradient(s/2,s/2,4,s/2,s/2,s*0.7);
+  grd.addColorStop(0,'rgba(255,255,238,1)');grd.addColorStop(1,'rgba(255,250,214,0)');
+  g.fillStyle=grd;g.fillRect(3,3,s-6,s-6);
+});
+const wallMat=new THREE.MeshLambertMaterial({map:wallTex,side:THREE.DoubleSide});
+const floorMat=new THREE.MeshLambertMaterial({map:floorTex,side:THREE.DoubleSide});
+const ceilMat=new THREE.MeshLambertMaterial({map:ceilTex,side:THREE.DoubleSide});
+const lightMat=new THREE.MeshBasicMaterial({map:lightTex,side:THREE.DoubleSide});
+
+/* ===================== chunk mesh construction ====================== */
+class Builder{
+  constructor(){this.p=[];this.n=[];this.uv=[];this.ix=[];}
+  quad(ax,ay,az,bx,by,bz,cx,cy,cz,dx,dy,dz,nx,ny,nz,ua,va,ub,vb,uc,vc,ud,vd){
+    const o=this.p.length/3;
+    this.p.push(ax,ay,az,bx,by,bz,cx,cy,cz,dx,dy,dz);
+    this.n.push(nx,ny,nz,nx,ny,nz,nx,ny,nz,nx,ny,nz);
+    this.uv.push(ua,va,ub,vb,uc,vc,ud,vd);
+    this.ix.push(o,o+1,o+2,o,o+2,o+3);
+  }
+  wallBox(x0,x1,z0,z1,y0,y1,s){ // 4 side faces (top/bottom never visible)
+    this.quad(x1,y0,z1,x1,y0,z0,x1,y1,z0,x1,y1,z1, 1,0,0, z1/s,y0/s,z0/s,y0/s,z0/s,y1/s,z1/s,y1/s);
+    this.quad(x0,y0,z0,x0,y0,z1,x0,y1,z1,x0,y1,z0, -1,0,0, z0/s,y0/s,z1/s,y0/s,z1/s,y1/s,z0/s,y1/s);
+    this.quad(x0,y0,z1,x1,y0,z1,x1,y1,z1,x0,y1,z1, 0,0,1, x0/s,y0/s,x1/s,y0/s,x1/s,y1/s,x0/s,y1/s);
+    this.quad(x1,y0,z0,x0,y0,z0,x0,y1,z0,x1,y1,z0, 0,0,-1, x1/s,y0/s,x0/s,y0/s,x0/s,y1/s,x1/s,y1/s);
+  }
+  geo(){
+    const g=new THREE.BufferGeometry();
+    g.setAttribute('position',new THREE.Float32BufferAttribute(this.p,3));
+    g.setAttribute('normal',new THREE.Float32BufferAttribute(this.n,3));
+    g.setAttribute('uv',new THREE.Float32BufferAttribute(this.uv,2));
+    g.setIndex(this.ix);
+    return g;
+  }
+}
+
+function buildChunkMesh(cx,cz,data){
+  const {v,h,col,lights}=data;
+  const wb=new Builder(),fb=new Builder(),cb=new Builder(),lb=new Builder();
+  // merge consecutive wall edges into single boxes (also kills z-fighting)
+  for(let li=0;li<N;li++){
+    let lk=0;
+    while(lk<N){
+      if(!v[li*N+lk]){lk++;continue;}
+      const lk0=lk;
+      while(lk<N&&v[li*N+lk])lk++;
+      wb.wallBox(li*S-HT,li*S+HT, lk0*S-HT,lk*S+HT, 0,WALL_H, 2);
+    }
+  }
+  for(let lk=0;lk<N;lk++){
+    let li=0;
+    while(li<N){
+      if(!h[li*N+lk]){li++;continue;}
+      const li0=li;
+      while(li<N&&h[li*N+lk])li++;
+      wb.wallBox(li0*S-HT,li*S+HT, lk*S-HT,lk*S+HT, 0,WALL_H, 2);
+    }
+  }
+  for(let li=1;li<N;li++)for(let lk=1;lk<N;lk++)
+    if(col[li*N+lk])
+      wb.wallBox(li*S-COL_HW,li*S+COL_HW,lk*S-COL_HW,lk*S+COL_HW,0,WALL_H,2);
+  const L=CS;
+  fb.quad(0,0,0, 0,0,L, L,0,L, L,0,0, 0,1,0, 0,0, 0,L/1.6, L/1.6,L/1.6, L/1.6,0);
+  cb.quad(0,WALL_H,0, L,WALL_H,0, L,WALL_H,L, 0,WALL_H,L, 0,-1,0, 0,0, L/2,0, L/2,L/2, 0,L/2);
+  for(let i=0;i<lights.length;i+=3){
+    const px=(lights[i]+0.5)*S, pz=(lights[i+1]+0.5)*S;
+    const hx=lights[i+2]?1.15:0.3, hz=lights[i+2]?0.3:1.15;
+    const y=WALL_H-0.02;
+    lb.quad(px-hx,y,pz-hz, px+hx,y,pz-hz, px+hx,y,pz+hz, px-hx,y,pz+hz, 0,-1,0, 0,0,1,0,1,1,0,1);
+  }
+  const group=new THREE.Group();
+  group.position.set(cx*CS,0,cz*CS);
+  const parts=[[wb,wallMat],[fb,floorMat],[cb,ceilMat],[lb,lightMat]];
+  for(let i=0;i<parts.length;i++)
+    if(parts[i][0].ix.length) group.add(new THREE.Mesh(parts[i][0].geo(),parts[i][1]));
+  scene.add(group);
+  return group;
+}
+
+/* ========================= chunk management ========================= */
+const chunks=new Map();
+const key=(cx,cz)=>cx+','+cz;
+
+function ensureChunk(cx,cz){
+  const k=key(cx,cz);
+  if(chunks.has(k))return;
+  const data=genChunkData(cx,cz);
+  data.group=buildChunkMesh(cx,cz,data);
+  chunks.set(k,data);
+}
+function disposeChunk(k){
+  const c=chunks.get(k);
+  c.group.traverse(o=>{if(o.isMesh)o.geometry.dispose();});
+  scene.remove(c.group);
+  chunks.delete(k);
+}
+function updateChunks(px,pz){
+  const pcx=fdiv(px,CS), pcz=fdiv(pz,CS);
+  for(const k of [...chunks.keys()]){
+    const p=k.split(',');
+    if(Math.max(Math.abs(p[0]-pcx),Math.abs(p[1]-pcz))>UNLOAD_R) disposeChunk(k);
+  }
+  let budget=GEN_BUDGET;
+  for(let r=0;r<=LOAD_R&&budget>0;r++)
+    for(let dx=-r;dx<=r&&budget>0;dx++)
+      for(let dz=-r;dz<=r&&budget>0;dz++){
+        if(Math.max(Math.abs(dx),Math.abs(dz))!==r)continue;
+        if(!chunks.has(key(pcx+dx,pcz+dz))){ensureChunk(pcx+dx,pcz+dz);budget--;}
+      }
+}
+
+/* ================= collision: circle vs nearby walls ================= */
+function isV(i,k){const cx=fdiv(i,N),cz=fdiv(k,N);const c=chunks.get(key(cx,cz));return c?c.v[(i-cx*N)*N+(k-cz*N)]:0;}
+function isH(i,k){const cx=fdiv(i,N),cz=fdiv(k,N);const c=chunks.get(key(cx,cz));return c?c.h[(i-cx*N)*N+(k-cz*N)]:0;}
+function isCol(i,k){const cx=fdiv(i,N),cz=fdiv(k,N);const c=chunks.get(key(cx,cz));if(!c)return 0;const li=i-cx*N,lk=k-cz*N;return(li>0&&lk>0)?c.col[li*N+lk]:0;}
+function isSolid(i,k){const cx=fdiv(i,N),cz=fdiv(k,N);const c=chunks.get(key(cx,cz));return c?c.solid[(i-cx*N)*N+(k-cz*N)]:1;}
+
+function push(px,pz,x0,z0,x1,z1){
+  const nx=Math.max(x0,Math.min(px,x1)), nz=Math.max(z0,Math.min(pz,z1));
+  const dx=px-nx, dz=pz-nz, d2=dx*dx+dz*dz;
+  if(d2>=PLAYER_R*PLAYER_R)return null;
+  if(d2>1e-12){
+    const d=Math.sqrt(d2), s=(PLAYER_R-d)/d;
+    return [px+dx*s,pz+dz*s];
+  }
+  const l=px-x0, r=x1-px, t=pz-z0, b=z1-pz, mn=Math.min(l,r,t,b);
+  if(mn===l)return[x0-PLAYER_R,pz];
+  if(mn===r)return[x1+PLAYER_R,pz];
+  if(mn===t)return[px,z0-PLAYER_R];
+  return [px,z1+PLAYER_R];
+}
+function collide(px,pz){
+  for(let it=0;it<3;it++){
+    let hit=false;
+    const ci=fdiv(px,S), ck=fdiv(pz,S);
+    for(let i=ci;i<=ci+1;i++)for(let k=ck-1;k<=ck+1;k++)
+      if(isV(i,k)){const r=push(px,pz,i*S-HT,k*S-HT,i*S+HT,(k+1)*S+HT);if(r){px=r[0];pz=r[1];hit=true;}}
+    for(let i=ci-1;i<=ci+1;i++)for(let k=ck;k<=ck+1;k++)
+      if(isH(i,k)){const r=push(px,pz,i*S-HT,k*S-HT,(i+1)*S+HT,k*S+HT);if(r){px=r[0];pz=r[1];hit=true;}}
+    for(let i=ci;i<=ci+1;i++)for(let k=ck;k<=ck+1;k++)
+      if(isCol(i,k)){const r=push(px,pz,i*S-COL_HW,k*S-COL_HW,i*S+COL_HW,k*S+COL_HW);if(r){px=r[0];pz=r[1];hit=true;}}
+    if(!hit)break;
+  }
+  return [px,pz];
+}
+
+/* ========================= player & controls ======================== */
+let px=S/2, pz=S/2, yaw=-0.6, pitch=0;
+let vx=0, vz=0, bob=0, dist=0, locked=false;
+const keys=new Set();
+const MOVE_KEYS=['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight'];
+addEventListener('keydown',e=>{if(MOVE_KEYS.indexOf(e.code)>=0){keys.add(e.code);e.preventDefault();}});
+addEventListener('keyup',e=>keys.delete(e.code));
+addEventListener('blur',()=>keys.clear());
+
+const overlay=document.getElementById('overlay');
+const hud=document.getElementById('hud');
+const canvas=renderer.domElement;
+overlay.addEventListener('click',()=>{
+  const p=canvas.requestPointerLock();
+  if(p&&p.catch)p.catch(()=>{});
+});
+document.addEventListener('pointerlockchange',()=>{
+  locked=document.pointerLockElement===canvas;
+  overlay.style.display=locked?'none':'flex';
+  keys.clear();
+});
+document.addEventListener('pointerlockerror',()=>{});
+document.addEventListener('mousemove',e=>{
+  if(!locked)return;
+  yaw-=e.movementX*0.0022;
+  pitch=Math.max(-1.5,Math.min(1.5,pitch-e.movementY*0.0022));
+});
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+
+// pre-generate the spawn area so frame one is fully furnished
+for(let dx=-LOAD_R;dx<=LOAD_R;dx++)for(let dz=-LOAD_R;dz<=LOAD_R;dz++)ensureChunk(dx,dz);
+
+/* ============================ main loop ============================= */
+let last=performance.now();
+function frame(now){
+  requestAnimationFrame(frame);
+  tick(now);
+}
+function tick(now){
+  const dt=Math.min(0.05,(now-last)/1000);
+  last=now;
+  let fx=0,fz=0;
+  if(locked){
+    const f=(keys.has('KeyW')||keys.has('ArrowUp')?1:0)-(keys.has('KeyS')||keys.has('ArrowDown')?1:0);
+    const r=(keys.has('KeyD')||keys.has('ArrowRight')?1:0)-(keys.has('KeyA')||keys.has('ArrowLeft')?1:0);
+    if(f||r){
+      const inv=1/Math.hypot(f,r);
+      const sp=(keys.has('ShiftLeft')||keys.has('ShiftRight'))?5.4:3.2;
+      const sy=Math.sin(yaw), cy=Math.cos(yaw);
+      fx=(f*-sy+r*cy)*inv*sp;
+      fz=(f*-cy+r*-sy)*inv*sp;
+    }
+  }
+  const k=Math.min(1,dt*12);
+  vx+=(fx-vx)*k; vz+=(fz-vz)*k;
+  const ox=px, oz=pz;
+  px+=vx*dt; pz+=vz*dt;
+  const c=collide(px,pz); px=c[0]; pz=c[1];
+  const step=Math.hypot(px-ox,pz-oz);
+  dist+=step;
+  if(step>0.0005) bob+=step*2.6;
+  const by=Math.sin(bob)*0.038*Math.min(1,Math.hypot(vx,vz)/3);
+  camera.position.set(px,EYE+by,pz);
+  camera.rotation.set(pitch,yaw,0);
+  updateChunks(px,pz);
+  hud.textContent='x '+px.toFixed(1)+'  z '+pz.toFixed(1)+'  ·  '+dist.toFixed(0)+' m wandered';
+  renderer.render(scene,camera);
+}
+requestAnimationFrame(frame);
+
+// debug / testing hooks
+window.__bg={chunks,isV,isH,isCol,isSolid,collide,N,S,renderer,scene,camera,
+  tp:(x,z)=>{px=x;pz=z;},
+  pos:()=>[px,pz],
+  look:(y,p)=>{yaw=y;pitch=p;},
+  tick:()=>tick(performance.now())};
+</script>
+</body>
+</html>
