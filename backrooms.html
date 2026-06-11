@@ -9,13 +9,23 @@
   canvas{display:block;}
   #overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
     background:radial-gradient(ellipse at 50% 40%, rgba(60,52,18,.45), rgba(22,19,6,.8));
-    cursor:pointer;user-select:none;z-index:10;}
-  .card{text-align:center;color:#e8d98a;font-family:"Courier New",monospace;padding:34px 48px;
-    border:1px solid rgba(232,217,138,.35);background:rgba(28,24,8,.55);box-shadow:0 0 70px rgba(0,0,0,.5);}
+    user-select:none;z-index:10;}
+  .card{text-align:center;color:#e8d98a;font-family:"Courier New",monospace;padding:30px 42px;
+    width:330px;border:1px solid rgba(232,217,138,.35);background:rgba(28,24,8,.6);
+    box-shadow:0 0 70px rgba(0,0,0,.5);}
   .card h1{margin:0 0 6px;font-size:34px;letter-spacing:10px;font-weight:700;}
-  .card .sub{font-size:11px;letter-spacing:3px;opacity:.7;margin-bottom:22px;}
-  .card .keys{font-size:13px;line-height:1.9;opacity:.9;}
-  .card .enter{margin-top:22px;font-size:13px;letter-spacing:2px;animation:blink 1.6s infinite;}
+  .card .sub{font-size:11px;letter-spacing:3px;opacity:.7;margin-bottom:18px;}
+  .keys{font-size:12px;line-height:1.9;opacity:.9;letter-spacing:2px;}
+  .mbtn{display:block;width:100%;margin:12px 0 0;padding:11px 0;font:13px "Courier New",monospace;
+    letter-spacing:3px;color:#e8d98a;background:rgba(232,217,138,.07);
+    border:1px solid rgba(232,217,138,.45);cursor:pointer;}
+  .mbtn:hover:not(:disabled){background:rgba(232,217,138,.22);color:#fff3b0;}
+  .mbtn:disabled{opacity:.35;cursor:default;}
+  .filelab{display:block;margin-top:14px;font-size:11px;letter-spacing:2px;opacity:.9;text-align:left;}
+  .filelab input{display:block;margin-top:6px;font-size:11px;color:#cdbd7a;width:100%;}
+  .stat{font-size:10px;letter-spacing:1px;opacity:.55;margin-top:5px;text-align:left;}
+  .cstat{font-size:10px;letter-spacing:1px;opacity:.55;margin-top:12px;text-align:center;}
+  .died{font-size:24px;letter-spacing:8px;color:#ff6045;margin:6px 0 4px;}
   @keyframes blink{0%,100%{opacity:.9}50%{opacity:.2}}
   #vignette{position:fixed;inset:0;pointer-events:none;z-index:4;
     background:radial-gradient(ellipse at center, transparent 55%, rgba(30,24,4,.38) 100%);}
@@ -29,8 +39,33 @@
   <div class="card">
     <h1>BACKROOMS</h1>
     <div class="sub">LEVEL 0 &mdash; YOU NOCLIPPED OUT OF REALITY</div>
-    <div class="keys">W A S D &mdash; walk<br>MOUSE &mdash; look<br>SHIFT &mdash; run<br>ESC &mdash; pause</div>
-    <div class="enter">[ CLICK TO ENTER ]</div>
+    <div id="menuMain">
+      <div class="keys">W A S D walk &middot; MOUSE look<br>SHIFT run &middot; ESC pause</div>
+      <button id="btnFree" class="mbtn">FREE ROAM</button>
+      <button id="btnNext" class="mbtn">NEXTBOT MODE</button>
+    </div>
+    <div id="menuUpload" style="display:none">
+      <div class="keys">the thing needs a face and a voice</div>
+      <label class="filelab">creature image &mdash; square png/jpg
+        <input id="fimg" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg"></label>
+      <div id="fimgStat" class="stat">no file</div>
+      <label class="filelab">creature sound &mdash; mp3, loops
+        <input id="faud" type="file" accept="audio/mpeg,audio/mp3,.mp3"></label>
+      <div id="faudStat" class="stat">no file</div>
+      <button id="btnStart" class="mbtn" disabled>RELEASE IT</button>
+      <button id="btnBack" class="mbtn">BACK</button>
+    </div>
+    <div id="menuPaused" style="display:none">
+      <div class="keys">PAUSED</div>
+      <button id="btnResume" class="mbtn">RESUME</button>
+      <div class="cstat">refresh the page to switch mode</div>
+    </div>
+    <div id="menuDead" style="display:none">
+      <div class="died">IT GOT YOU</div>
+      <div id="deadStats" class="cstat"></div>
+      <button id="btnRetry" class="mbtn">TRY AGAIN</button>
+      <div class="cstat">refresh the page to switch mode</div>
+    </div>
   </div>
 </div>
 <div id="vignette"></div>
@@ -45,9 +80,19 @@ const CS=N*S;                    // chunk size (m)
 const WALL_H=3.0, WALL_T=0.25, HT=WALL_T/2;
 const COL_HW=0.26;               // half-width of freestanding columns
 const PLAYER_R=0.3, EYE=1.62;
+const WALK_SP=3.2, SPRINT_SP=5.4;
 const LOAD_R=2, UNLOAD_R=3, GEN_BUDGET=2;
 const FOG_NEAR=4, FOG_FAR=46;
 const SEED=(Math.random()*0xffffffff)>>>0;
+// nextbot
+const BOT_SPEED=SPRINT_SP*0.5;   // starting speed: 50% of player sprint speed
+const BOT_ACCEL=0.10;            // m/s gained per second — it only gets worse
+const BOT_MAX_SPEED=10.0;        // well past your sprint speed — eventually unoutrunnable
+const BOT_SPAWN_TILES=10;        // spawn distance in cells (debug)
+const BOT_R=0.45;                // collision radius for navigation
+const BOT_H=2.85;                // billboard height (nearly floor to ceiling)
+const KILL_DIST=1.25;            // touch = death
+const REPATH_T=0.35;             // seconds between path recomputes
 console.log('backrooms seed:',SEED);
 
 /* =============================== rng ================================ */
@@ -353,57 +398,259 @@ function isH(i,k){const cx=fdiv(i,N),cz=fdiv(k,N);const c=chunks.get(key(cx,cz))
 function isCol(i,k){const cx=fdiv(i,N),cz=fdiv(k,N);const c=chunks.get(key(cx,cz));if(!c)return 0;const li=i-cx*N,lk=k-cz*N;return(li>0&&lk>0)?c.col[li*N+lk]:0;}
 function isSolid(i,k){const cx=fdiv(i,N),cz=fdiv(k,N);const c=chunks.get(key(cx,cz));return c?c.solid[(i-cx*N)*N+(k-cz*N)]:1;}
 
-function push(px,pz,x0,z0,x1,z1){
+function push(px,pz,r,x0,z0,x1,z1){
   const nx=Math.max(x0,Math.min(px,x1)), nz=Math.max(z0,Math.min(pz,z1));
   const dx=px-nx, dz=pz-nz, d2=dx*dx+dz*dz;
-  if(d2>=PLAYER_R*PLAYER_R)return null;
+  if(d2>=r*r)return null;
   if(d2>1e-12){
-    const d=Math.sqrt(d2), s=(PLAYER_R-d)/d;
+    const d=Math.sqrt(d2), s=(r-d)/d;
     return [px+dx*s,pz+dz*s];
   }
-  const l=px-x0, r=x1-px, t=pz-z0, b=z1-pz, mn=Math.min(l,r,t,b);
-  if(mn===l)return[x0-PLAYER_R,pz];
-  if(mn===r)return[x1+PLAYER_R,pz];
-  if(mn===t)return[px,z0-PLAYER_R];
-  return [px,z1+PLAYER_R];
+  const l=px-x0, rr=x1-px, t=pz-z0, b=z1-pz, mn=Math.min(l,rr,t,b);
+  if(mn===l)return[x0-r,pz];
+  if(mn===rr)return[x1+r,pz];
+  if(mn===t)return[px,z0-r];
+  return [px,z1+r];
 }
-function collide(px,pz){
+function collide(px,pz,r=PLAYER_R){
   for(let it=0;it<3;it++){
     let hit=false;
     const ci=fdiv(px,S), ck=fdiv(pz,S);
     for(let i=ci;i<=ci+1;i++)for(let k=ck-1;k<=ck+1;k++)
-      if(isV(i,k)){const r=push(px,pz,i*S-HT,k*S-HT,i*S+HT,(k+1)*S+HT);if(r){px=r[0];pz=r[1];hit=true;}}
+      if(isV(i,k)){const o=push(px,pz,r,i*S-HT,k*S-HT,i*S+HT,(k+1)*S+HT);if(o){px=o[0];pz=o[1];hit=true;}}
     for(let i=ci-1;i<=ci+1;i++)for(let k=ck;k<=ck+1;k++)
-      if(isH(i,k)){const r=push(px,pz,i*S-HT,k*S-HT,(i+1)*S+HT,k*S+HT);if(r){px=r[0];pz=r[1];hit=true;}}
+      if(isH(i,k)){const o=push(px,pz,r,i*S-HT,k*S-HT,(i+1)*S+HT,k*S+HT);if(o){px=o[0];pz=o[1];hit=true;}}
     for(let i=ci;i<=ci+1;i++)for(let k=ck;k<=ck+1;k++)
-      if(isCol(i,k)){const r=push(px,pz,i*S-COL_HW,k*S-COL_HW,i*S+COL_HW,k*S+COL_HW);if(r){px=r[0];pz=r[1];hit=true;}}
+      if(isCol(i,k)){const o=push(px,pz,r,i*S-COL_HW,k*S-COL_HW,i*S+COL_HW,k*S+COL_HW);if(o){px=o[0];pz=o[1];hit=true;}}
     if(!hit)break;
   }
   return [px,pz];
 }
 
-/* ========================= player & controls ======================== */
+/* =========================== nextbot ================================ */
+let bot=null;                       // {mesh,x,z,path,wp,t}
+let botTex=null, botImgAspect=1;
+let actx=null, gainNode=null, panNode=null;
+const audioEl=new Audio();
+audioEl.loop=true;
+
+function initAudioGraph(){
+  if(actx||!audioEl.src)return;
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC)return;
+  actx=new AC();
+  const src=actx.createMediaElementSource(audioEl);
+  panNode=actx.createStereoPanner();
+  gainNode=actx.createGain();
+  gainNode.gain.value=0;
+  src.connect(panNode); panNode.connect(gainNode); gainNode.connect(actx.destination);
+}
+
+// breadth-first search over walkable cells (uniform cost, so BFS = optimal)
+function findPath(si,sk,gi,gk){
+  if(isSolid(si,sk))return null;
+  const skey=si+','+sk, gkey=gi+','+gk;
+  if(skey===gkey)return [];
+  const par=new Map([[skey,'']]);
+  const Q=[si,sk];
+  let qi=0, found=false;
+  while(qi<Q.length&&Q.length<6000&&!found){
+    const ci=Q[qi++], ck=Q[qi++], ckey=ci+','+ck;
+    const nbs=[ci+1,ck,isV(ci+1,ck), ci-1,ck,isV(ci,ck), ci,ck+1,isH(ci,ck+1), ci,ck-1,isH(ci,ck)];
+    for(let n=0;n<12;n+=3){
+      if(nbs[n+2])continue;                       // wall in the way
+      const ni=nbs[n], nk=nbs[n+1], nkey=ni+','+nk;
+      if(par.has(nkey)||isSolid(ni,nk))continue;
+      par.set(nkey,ckey);
+      if(nkey===gkey){found=true;break;}
+      Q.push(ni,nk);
+    }
+  }
+  if(!found)return null;
+  const path=[];
+  let cur=gkey;
+  while(cur!==skey){
+    const p=cur.split(',');
+    path.push([+p[0],+p[1]]);
+    cur=par.get(cur);
+  }
+  path.reverse();
+  return path;
+}
+
+function spawnBot(){
+  if(!bot){
+    const mat=new THREE.MeshBasicMaterial({map:botTex,transparent:true,alphaTest:0.05,
+      depthWrite:false,side:THREE.DoubleSide});
+    const mesh=new THREE.Mesh(new THREE.PlaneGeometry(1,1),mat);
+    scene.add(mesh);
+    bot={mesh,x:0,z:0,path:null,wp:0,t:0};
+  }else{
+    bot.mesh.material.map=botTex;
+    bot.mesh.material.needsUpdate=true;
+  }
+  bot.mesh.scale.set(BOT_H*botImgAspect,BOT_H,1);
+  bot.mesh.visible=true;
+  // ~10 tiles away in a random direction, snapped to the nearest walkable cell
+  const pci=fdiv(px,S), pck=fdiv(pz,S);
+  const ang=Math.random()*Math.PI*2;
+  let ti=pci+Math.round(Math.cos(ang)*BOT_SPAWN_TILES);
+  let tk=pck+Math.round(Math.sin(ang)*BOT_SPAWN_TILES);
+  search:
+  for(let r=0;r<8;r++)
+    for(let i=ti-r;i<=ti+r;i++)
+      for(let k=tk-r;k<=tk+r;k++){
+        if(Math.max(Math.abs(i-ti),Math.abs(k-tk))!==r)continue;
+        if(!isSolid(i,k)){ti=i;tk=k;break search;}
+      }
+  bot.x=(ti+0.5)*S; bot.z=(tk+0.5)*S;
+  bot.path=null; bot.wp=0; bot.t=0; bot.speed=BOT_SPEED;
+  bot.mesh.position.set(bot.x,BOT_H/2+0.02,bot.z);
+}
+function removeBot(){ if(bot)bot.mesh.visible=false; }
+
+function updateBot(dt){
+  if(!bot||!bot.mesh.visible)return;
+  bot.speed=Math.min(BOT_MAX_SPEED,bot.speed+BOT_ACCEL*dt);
+  // repath on a timer
+  bot.t-=dt;
+  if(bot.t<=0){
+    bot.t=REPATH_T;
+    bot.path=findPath(fdiv(bot.x,S),fdiv(bot.z,S),fdiv(px,S),fdiv(pz,S));
+    bot.wp=0;
+  }
+  // current target: next waypoint centre, or the player once path is spent
+  let tx=px, tz=pz;
+  if(bot.path){
+    while(bot.wp<bot.path.length){
+      const wx=(bot.path[bot.wp][0]+0.5)*S, wz=(bot.path[bot.wp][1]+0.5)*S;
+      if(Math.hypot(wx-bot.x,wz-bot.z)<0.45){bot.wp++;continue;}
+      tx=wx; tz=wz; break;
+    }
+  }
+  const dl=Math.hypot(tx-bot.x,tz-bot.z);
+  if(dl>1e-6){
+    bot.x+=(tx-bot.x)/dl*bot.speed*dt;
+    bot.z+=(tz-bot.z)/dl*bot.speed*dt;
+  }
+  const c=collide(bot.x,bot.z,BOT_R);
+  bot.x=c[0]; bot.z=c[1];
+  bot.mesh.position.set(bot.x,BOT_H/2+0.02,bot.z);
+  bot.mesh.rotation.y=Math.atan2(px-bot.x,pz-bot.z); // upright billboard
+  const d=Math.hypot(px-bot.x,pz-bot.z);
+  // proximity audio: louder when close, panned toward its direction
+  if(gainNode){
+    gainNode.gain.value=Math.min(1,1/(1+(d/8)*(d/8)));
+    const rel=Math.atan2(bot.x-px,bot.z-pz)-yaw+Math.PI;
+    panNode.pan.value=-Math.sin(rel)*0.8;
+  }
+  if(d>70){spawnBot();return;}   // lost beyond streamed world: re-close distance
+  if(d<KILL_DIST)die();
+}
+
+/* ===================== game state & menus =========================== */
+let mode=null;        // 'free' | 'nextbot'
+let state='menu';     // 'menu' | 'playing' | 'paused' | 'dead'
 let px=S/2, pz=S/2, yaw=-0.6, pitch=0;
-let vx=0, vz=0, bob=0, dist=0, locked=false;
+let vx=0, vz=0, bob=0, dist=0, runTime=0, locked=false;
+function fmtTime(t){
+  const m=Math.floor(t/60), s=t-m*60;
+  return m>0?m+':'+s.toFixed(1).padStart(4,'0'):s.toFixed(1)+'s';
+}
+
+const $=id=>document.getElementById(id);
+const overlay=$('overlay'), hud=$('hud'), deadStats=$('deadStats');
+const menus={main:$('menuMain'),upload:$('menuUpload'),paused:$('menuPaused'),dead:$('menuDead')};
+function showMenu(name){
+  overlay.style.display=name?'flex':'none';
+  for(const k in menus)menus[k].style.display=k===name?'block':'none';
+}
+const canvas=renderer.domElement;
+function requestLock(){
+  const p=canvas.requestPointerLock();
+  if(p&&p.catch)p.catch(()=>{});
+}
+function resetRun(){
+  px=S/2; pz=S/2; yaw=-0.6; pitch=0; vx=0; vz=0; dist=0; bob=0; runTime=0;
+  if(mode==='nextbot'){
+    spawnBot();
+    if(audioEl.src)audioEl.currentTime=0;
+  }else removeBot();
+}
+function die(){
+  if(state!=='playing')return;
+  state='dead'; locked=false;
+  deadStats.textContent='time survived: '+fmtTime(runTime)+' · '+dist.toFixed(0)+' m wandered';
+  audioEl.pause();
+  showMenu('dead');
+  if(document.pointerLockElement)document.exitPointerLock();
+}
+
+// uploads
+let imgReady=false, audReady=false;
+function updateStartBtn(){ $('btnStart').disabled=!(imgReady&&audReady); }
+$('fimg').addEventListener('change',e=>{
+  const f=e.target.files[0];
+  if(!f)return;
+  imgReady=false; updateStartBtn();
+  $('fimgStat').textContent='loading...';
+  new THREE.TextureLoader().load(URL.createObjectURL(f),t=>{
+    t.colorSpace=THREE.SRGBColorSpace;
+    botTex=t;
+    botImgAspect=t.image.width/t.image.height;
+    imgReady=true;
+    $('fimgStat').textContent=f.name+' — '+t.image.width+'×'+t.image.height+
+      (t.image.width===t.image.height?' ✓':' (not square, will keep aspect)');
+    updateStartBtn();
+  },undefined,()=>{$('fimgStat').textContent='failed to load that image';});
+});
+$('faud').addEventListener('change',e=>{
+  const f=e.target.files[0];
+  if(!f)return;
+  audReady=false; updateStartBtn();
+  $('faudStat').textContent='loading...';
+  audioEl.src=URL.createObjectURL(f);
+  audioEl.load();
+  audioEl.addEventListener('canplay',()=>{
+    audReady=true;
+    $('faudStat').textContent=f.name+' ✓';
+    updateStartBtn();
+  },{once:true});
+  audioEl.addEventListener('error',()=>{$('faudStat').textContent='failed to load that audio';},{once:true});
+});
+
+$('btnFree').addEventListener('click',()=>{mode='free';resetRun();requestLock();});
+$('btnNext').addEventListener('click',()=>showMenu('upload'));
+$('btnBack').addEventListener('click',()=>showMenu('main'));
+$('btnStart').addEventListener('click',()=>{mode='nextbot';resetRun();requestLock();});
+$('btnResume').addEventListener('click',()=>requestLock());
+$('btnRetry').addEventListener('click',()=>{resetRun();requestLock();});
+
+document.addEventListener('pointerlockchange',()=>{
+  locked=document.pointerLockElement===canvas;
+  keys.clear();
+  if(locked){
+    state='playing';
+    showMenu(null);
+    if(mode==='nextbot'&&audioEl.src){
+      initAudioGraph();
+      if(actx&&actx.state==='suspended')actx.resume();
+      audioEl.play().catch(()=>{});
+    }
+  }else{
+    audioEl.pause();
+    if(state==='dead')showMenu('dead');
+    else if(state==='playing'){state='paused';showMenu('paused');}
+  }
+});
+document.addEventListener('pointerlockerror',()=>{});
+
+/* ========================= player controls ========================== */
 const keys=new Set();
 const MOVE_KEYS=['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight'];
 addEventListener('keydown',e=>{if(MOVE_KEYS.indexOf(e.code)>=0){keys.add(e.code);e.preventDefault();}});
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('blur',()=>keys.clear());
-
-const overlay=document.getElementById('overlay');
-const hud=document.getElementById('hud');
-const canvas=renderer.domElement;
-overlay.addEventListener('click',()=>{
-  const p=canvas.requestPointerLock();
-  if(p&&p.catch)p.catch(()=>{});
-});
-document.addEventListener('pointerlockchange',()=>{
-  locked=document.pointerLockElement===canvas;
-  overlay.style.display=locked?'none':'flex';
-  keys.clear();
-});
-document.addEventListener('pointerlockerror',()=>{});
 document.addEventListener('mousemove',e=>{
   if(!locked)return;
   yaw-=e.movementX*0.0022;
@@ -417,6 +664,7 @@ addEventListener('resize',()=>{
 
 // pre-generate the spawn area so frame one is fully furnished
 for(let dx=-LOAD_R;dx<=LOAD_R;dx++)for(let dz=-LOAD_R;dz<=LOAD_R;dz++)ensureChunk(dx,dz);
+showMenu('main');
 
 /* ============================ main loop ============================= */
 let last=performance.now();
@@ -428,12 +676,14 @@ function tick(now){
   const dt=Math.min(0.05,(now-last)/1000);
   last=now;
   let fx=0,fz=0;
-  if(locked){
+  const playing=state==='playing'&&locked;
+  if(playing)runTime+=dt;
+  if(playing){
     const f=(keys.has('KeyW')||keys.has('ArrowUp')?1:0)-(keys.has('KeyS')||keys.has('ArrowDown')?1:0);
     const r=(keys.has('KeyD')||keys.has('ArrowRight')?1:0)-(keys.has('KeyA')||keys.has('ArrowLeft')?1:0);
     if(f||r){
       const inv=1/Math.hypot(f,r);
-      const sp=(keys.has('ShiftLeft')||keys.has('ShiftRight'))?5.4:3.2;
+      const sp=(keys.has('ShiftLeft')||keys.has('ShiftRight'))?SPRINT_SP:WALK_SP;
       const sy=Math.sin(yaw), cy=Math.cos(yaw);
       fx=(f*-sy+r*cy)*inv*sp;
       fz=(f*-cy+r*-sy)*inv*sp;
@@ -443,25 +693,48 @@ function tick(now){
   vx+=(fx-vx)*k; vz+=(fz-vz)*k;
   const ox=px, oz=pz;
   px+=vx*dt; pz+=vz*dt;
-  const c=collide(px,pz); px=c[0]; pz=c[1];
+  const c=collide(px,pz);
+  px=c[0]; pz=c[1];
   const step=Math.hypot(px-ox,pz-oz);
   dist+=step;
-  if(step>0.0005) bob+=step*2.6;
+  if(step>0.0005)bob+=step*2.6;
   const by=Math.sin(bob)*0.038*Math.min(1,Math.hypot(vx,vz)/3);
   camera.position.set(px,EYE+by,pz);
   camera.rotation.set(pitch,yaw,0);
+  if(playing&&mode==='nextbot')updateBot(dt);
   updateChunks(px,pz);
-  hud.textContent='x '+px.toFixed(1)+'  z '+pz.toFixed(1)+'  ·  '+dist.toFixed(0)+' m wandered';
+  let txt='x '+px.toFixed(1)+'  z '+pz.toFixed(1)+'  ·  '+dist.toFixed(0)+' m wandered';
+  if(mode==='nextbot'&&bot&&bot.mesh.visible)
+    txt+='  ·  it: '+Math.hypot(px-bot.x,pz-bot.z).toFixed(1)+' m  ·  IT speed: '
+      +bot.speed.toFixed(2)+' m/s  ·  survived '+fmtTime(runTime);
+  hud.textContent=txt;
   renderer.render(scene,camera);
 }
 requestAnimationFrame(frame);
 
 // debug / testing hooks
-window.__bg={chunks,isV,isH,isCol,isSolid,collide,N,S,renderer,scene,camera,
+window.__bg={chunks,isV,isH,isCol,isSolid,collide,findPath,N,S,renderer,scene,camera,audioEl,
+  audio:()=>({ctx:actx?actx.state:null,gain:gainNode?gainNode.gain.value:null,pan:panNode?panNode.pan.value:null}),
   tp:(x,z)=>{px=x;pz=z;},
   pos:()=>[px,pz],
   look:(y,p)=>{yaw=y;pitch=p;},
-  tick:()=>tick(performance.now())};
+  tick:()=>tick(performance.now()),
+  st:()=>({mode,state,locked,dist,bot:bot?{x:bot.x,z:bot.z,visible:bot.mesh.visible,wp:bot.wp,plen:bot.path?bot.path.length:-1}:null}),
+  bot:()=>bot,
+  forceLock:v=>{locked=v;if(v)state='playing';},
+  debugNextbot:()=>{
+    if(!botTex){
+      const c=document.createElement('canvas');c.width=c.height=64;
+      const g=c.getContext('2d');
+      g.fillStyle='#d22';g.fillRect(0,0,64,64);
+      g.fillStyle='#fff';g.fillRect(14,16,12,14);g.fillRect(38,16,12,14);
+      g.fillStyle='#000';g.fillRect(18,22,5,6);g.fillRect(42,22,5,6);g.fillRect(20,44,24,8);
+      botTex=new THREE.CanvasTexture(c);
+      botTex.colorSpace=THREE.SRGBColorSpace;
+      botImgAspect=1;
+    }
+    mode='nextbot'; resetRun(); locked=true; state='playing';
+  }};
 </script>
 </body>
 </html>
