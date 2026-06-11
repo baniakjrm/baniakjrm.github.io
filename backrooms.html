@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>The Backrooms — Level 0</title>
 <style>
-  html,body{margin:0;height:100%;overflow:hidden;background:#9e9150;}
-  canvas{display:block;}
+  html,body{margin:0;height:100%;overflow:hidden;background:#9e9150;touch-action:none;}
+  canvas{display:block;touch-action:none;}
   #overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
     background:radial-gradient(ellipse at 50% 40%, rgba(60,52,18,.45), rgba(22,19,6,.8));
     user-select:none;z-index:10;}
@@ -31,7 +31,16 @@
     background:radial-gradient(ellipse at center, transparent 55%, rgba(30,24,4,.38) 100%);}
   #hud{position:fixed;left:12px;bottom:10px;z-index:5;color:rgba(46,38,8,.6);
     font:12px "Courier New",monospace;letter-spacing:1px;pointer-events:none;
-    text-shadow:0 1px 0 rgba(255,255,210,.25);}
+    text-shadow:0 1px 0 rgba(255,255,210,.25);max-width:96vw;}
+  #touchUI{position:fixed;inset:0;z-index:6;pointer-events:none;display:none;}
+  #joybase{position:absolute;width:120px;height:120px;margin:-60px 0 0 -60px;border-radius:50%;
+    border:2px solid rgba(232,217,138,.4);background:rgba(232,217,138,.06);display:none;}
+  #joythumb{position:absolute;left:50%;top:50%;width:54px;height:54px;margin:-27px 0 0 -27px;
+    border-radius:50%;border:2px solid rgba(232,217,138,.6);background:rgba(232,217,138,.2);}
+  #btnPause{position:absolute;top:12px;right:12px;width:46px;height:46px;pointer-events:auto;
+    border-radius:9px;border:1px solid rgba(232,217,138,.45);background:rgba(28,24,8,.5);
+    color:#e8d98a;font:16px "Courier New",monospace;letter-spacing:1px;display:none;cursor:pointer;}
+  @media (pointer: coarse){ .mbtn{padding:15px 0;} .filelab input{font-size:13px;} }
 </style>
 </head>
 <body>
@@ -70,6 +79,10 @@
 </div>
 <div id="vignette"></div>
 <div id="hud"></div>
+<div id="touchUI">
+  <div id="joybase"><div id="joythumb"></div></div>
+  <button id="btnPause">&#10073;&#10073;</button>
+</div>
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.161.0/build/three.module.min.js';
 
@@ -566,9 +579,27 @@ function showMenu(name){
   for(const k in menus)menus[k].style.display=k===name?'block':'none';
 }
 const canvas=renderer.domElement;
+function enterPlay(){          // shared by desktop pointer-lock and touch tap
+  state='playing';
+  showMenu(null);
+  setTouchUI(isTouch);
+  if(mode==='nextbot'&&audioEl.src){
+    initAudioGraph();
+    if(actx&&actx.state==='suspended')actx.resume();
+    audioEl.play().catch(()=>{});
+  }
+}
 function requestLock(){
+  if(isTouch){ locked=true; enterPlay(); return; }   // no pointer lock on touch
   const p=canvas.requestPointerLock();
   if(p&&p.catch)p.catch(()=>{});
+}
+function pauseToMenu(){        // touch pause (no ESC available)
+  if(state!=='playing')return;
+  state='paused'; locked=false;
+  audioEl.pause();
+  setTouchUI(false);
+  showMenu('paused');
 }
 function resetRun(){
   px=S/2; pz=S/2; yaw=-0.6; pitch=0; vx=0; vz=0; dist=0; bob=0; runTime=0;
@@ -582,6 +613,7 @@ function die(){
   state='dead'; locked=false;
   deadStats.textContent='time survived: '+fmtTime(runTime)+' · '+dist.toFixed(0)+' m wandered';
   audioEl.pause();
+  setTouchUI(false);
   showMenu('dead');
   if(document.pointerLockElement)document.exitPointerLock();
 }
@@ -627,16 +659,11 @@ $('btnResume').addEventListener('click',()=>requestLock());
 $('btnRetry').addEventListener('click',()=>{resetRun();requestLock();});
 
 document.addEventListener('pointerlockchange',()=>{
+  if(isTouch)return;
   locked=document.pointerLockElement===canvas;
   keys.clear();
   if(locked){
-    state='playing';
-    showMenu(null);
-    if(mode==='nextbot'&&audioEl.src){
-      initAudioGraph();
-      if(actx&&actx.state==='suspended')actx.resume();
-      audioEl.play().catch(()=>{});
-    }
+    enterPlay();
   }else{
     audioEl.pause();
     if(state==='dead')showMenu('dead');
@@ -652,10 +679,73 @@ addEventListener('keydown',e=>{if(MOVE_KEYS.indexOf(e.code)>=0){keys.add(e.code)
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('blur',()=>keys.clear());
 document.addEventListener('mousemove',e=>{
-  if(!locked)return;
+  if(isTouch||!locked)return;
   yaw-=e.movementX*0.0022;
   pitch=Math.max(-1.5,Math.min(1.5,pitch-e.movementY*0.0022));
 });
+
+/* ===================== mobile / touch controls ====================== */
+const isTouch=matchMedia('(pointer: coarse)').matches||navigator.maxTouchPoints>0||'ontouchstart'in window;
+const touchUI=$('touchUI'), joybase=$('joybase'), joythumb=$('joythumb');
+let joyId=null, joyCX=0, joyCY=0, joyFwd=0, joyStrafe=0;   // joystick output (-1..1)
+let lookId=null, lookX=0, lookY=0;
+const JOY_R=52, LOOK_SENS=0.0042;
+function setTouchUI(on){
+  touchUI.style.display=on?'block':'none';
+  $('btnPause').style.display=on?'block':'none';
+  if(!on){ joybase.style.display='none'; joyId=null; lookId=null; joyFwd=0; joyStrafe=0; }
+}
+$('btnPause').addEventListener('click',pauseToMenu);
+
+function tStart(e){
+  if(state!=='playing')return;          // let menu taps fall through to clicks
+  let handled=false;
+  for(const t of e.changedTouches){
+    if(t.target&&t.target.id==='btnPause')continue;   // don't eat the pause tap
+    if(t.clientX<innerWidth*0.45&&joyId===null){       // left side → floating stick
+      joyId=t.identifier; joyCX=t.clientX; joyCY=t.clientY;
+      joybase.style.left=joyCX+'px'; joybase.style.top=joyCY+'px';
+      joybase.style.display='block';
+      joythumb.style.left='50%'; joythumb.style.top='50%';
+      handled=true;
+    }else if(lookId===null){                           // anywhere else → look
+      lookId=t.identifier; lookX=t.clientX; lookY=t.clientY;
+      handled=true;
+    }
+  }
+  if(handled)e.preventDefault();
+}
+function tMove(e){
+  if(state!=='playing')return;
+  for(const t of e.changedTouches){
+    if(t.identifier===joyId){
+      let dx=t.clientX-joyCX, dy=t.clientY-joyCY;
+      const d=Math.hypot(dx,dy);
+      if(d>JOY_R){ dx=dx/d*JOY_R; dy=dy/d*JOY_R; }
+      joythumb.style.left=(50+dx/JOY_R*50)+'%';
+      joythumb.style.top=(50+dy/JOY_R*50)+'%';
+      joyStrafe=dx/JOY_R; joyFwd=-dy/JOY_R;             // up = forward
+    }else if(t.identifier===lookId){
+      yaw-=(t.clientX-lookX)*LOOK_SENS;
+      pitch=Math.max(-1.5,Math.min(1.5,pitch-(t.clientY-lookY)*LOOK_SENS));
+      lookX=t.clientX; lookY=t.clientY;
+    }
+  }
+  e.preventDefault();
+}
+function tEnd(e){
+  for(const t of e.changedTouches){
+    if(t.identifier===joyId){ joyId=null; joyFwd=0; joyStrafe=0; joybase.style.display='none'; }
+    else if(t.identifier===lookId){ lookId=null; }
+  }
+}
+document.addEventListener('touchstart',tStart,{passive:false});
+document.addEventListener('touchmove',tMove,{passive:false});
+document.addEventListener('touchend',tEnd);
+document.addEventListener('touchcancel',tEnd);
+if(isTouch)
+  $('menuMain').querySelector('.keys').innerHTML=
+    'LEFT STICK walk &middot; DRAG to look<br>PUSH STICK FULLY to run';
 addEventListener('resize',()=>{
   camera.aspect=innerWidth/innerHeight;
   camera.updateProjectionMatrix();
@@ -679,14 +769,18 @@ function tick(now){
   const playing=state==='playing'&&locked;
   if(playing)runTime+=dt;
   if(playing){
-    const f=(keys.has('KeyW')||keys.has('ArrowUp')?1:0)-(keys.has('KeyS')||keys.has('ArrowDown')?1:0);
-    const r=(keys.has('KeyD')||keys.has('ArrowRight')?1:0)-(keys.has('KeyA')||keys.has('ArrowLeft')?1:0);
-    if(f||r){
-      const inv=1/Math.hypot(f,r);
-      const sp=(keys.has('ShiftLeft')||keys.has('ShiftRight'))?SPRINT_SP:WALK_SP;
+    const kf=(keys.has('KeyW')||keys.has('ArrowUp')?1:0)-(keys.has('KeyS')||keys.has('ArrowDown')?1:0);
+    const kr=(keys.has('KeyD')||keys.has('ArrowRight')?1:0)-(keys.has('KeyA')||keys.has('ArrowLeft')?1:0);
+    let mf=kf+joyFwd, mr=kr+joyStrafe;          // combine keyboard + analog stick
+    let mag=Math.hypot(mf,mr);
+    if(mag>1){ mf/=mag; mr/=mag; mag=1; }        // direction carries magnitude (analog)
+    if(mag>0.001){
+      const jmag=Math.hypot(joyFwd,joyStrafe);
+      const sprint=keys.has('ShiftLeft')||keys.has('ShiftRight')||jmag>0.85;
+      const sp=sprint?SPRINT_SP:WALK_SP;
       const sy=Math.sin(yaw), cy=Math.cos(yaw);
-      fx=(f*-sy+r*cy)*inv*sp;
-      fz=(f*-cy+r*-sy)*inv*sp;
+      fx=(mf*-sy+mr*cy)*sp;
+      fz=(mf*-cy+mr*-sy)*sp;
     }
   }
   const k=Math.min(1,dt*12);
@@ -721,6 +815,11 @@ window.__bg={chunks,isV,isH,isCol,isSolid,collide,findPath,N,S,renderer,scene,ca
   tick:()=>tick(performance.now()),
   st:()=>({mode,state,locked,dist,bot:bot?{x:bot.x,z:bot.z,visible:bot.mesh.visible,wp:bot.wp,plen:bot.path?bot.path.length:-1}:null}),
   bot:()=>bot,
+  isTouch,
+  touch:()=>({joyFwd,joyStrafe,joyId,lookId,yaw,pitch,
+    touchUI:touchUI.style.display,joybase:joybase.style.display,
+    pause:$('btnPause').style.display}),
+  tStart,tMove,tEnd,enterPlay,pauseToMenu,
   forceLock:v=>{locked=v;if(v)state='playing';},
   debugNextbot:()=>{
     if(!botTex){
