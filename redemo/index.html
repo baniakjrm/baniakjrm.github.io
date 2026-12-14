@@ -118,12 +118,28 @@
         pointer-events: none;
         z-index: 21;
       }
+      body::after {
+        content: "";
+        position: fixed;
+        inset: 0;
+        background: radial-gradient(ellipse, transparent 42%, rgba(2,9,12,.53) 104%);
+        pointer-events: none;
+      }
+      #pickup-message, #door-prompt, #door-locked, #death-message {
+        text-align: center;
+        font: 600 clamp(16px,2.1vw,32px)/1.3 Georgia, serif;
+        text-shadow: 0 2px 6px #000, 0 0 18px #000;
+        letter-spacing: .14em;
+        color: #ffe8b5;
+      }
+      #death-message { color: #a84432; font-size: clamp(34px,6vw,90px); }
+      #door-prompt { border: 1px solid #e1d6b6; background: #0b1115cc; padding: 5px 11px; }
     </style>
   </head>
   <body>
     <div id="pickup-message"></div>
     <div id="door-locked">The door is locked</div>
-    <div id="door-prompt">(E)</div>
+    <div id="door-prompt">E</div>
     <div id="debug">Loading...</div>
     <div id="fade-overlay"></div>
     <div id="death-flash"></div>
@@ -135,6 +151,9 @@
     <script type="module">
       import * as THREE from "three";
       import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+      import { fitCostume } from "./cast.js";
+      import { dressVault } from "./vault.js";
 
       const scene = new THREE.Scene();
 
@@ -223,7 +242,13 @@
 
       const renderer = new THREE.WebGLRenderer({ antialias: true });
       renderer.setSize(window.innerWidth, window.innerHeight);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      function setResolution() {
+        const pixels = window.innerWidth * window.innerHeight;
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6, Math.sqrt(2400000 / pixels)));
+      }
+      setResolution();
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       document.body.appendChild(renderer.domElement);
       const debugHud = document.getElementById("debug");
       const pickupMessage = document.getElementById("pickup-message");
@@ -278,48 +303,10 @@
 
       const floorGeometry = new THREE.ShapeGeometry(floorShape);
       floorGeometry.rotateX(-Math.PI / 2);
-      const floorMaterial = new THREE.MeshStandardMaterial({ color: 0x2d2d2d });
-      const floor = new THREE.Mesh(floorGeometry, floorMaterial);
+      const floor = new THREE.Mesh(floorGeometry);
       scene.add(floor);
-
-      const wallHeight = 9;
-      const wallThickness = 0.4;
-      const wallMaterial = new THREE.MeshStandardMaterial({ color: 0x3a3a3a });
-      const wallPoints = hallwayOutline;
-
-      function addWall(start, end) {
-        const dx = end.x - start.x;
-        const dz = end.y - start.y;
-        const length = Math.hypot(dx, dz);
-        const wallGeometry = new THREE.BoxGeometry(
-          length,
-          wallHeight,
-          wallThickness
-        );
-        const wall = new THREE.Mesh(wallGeometry, wallMaterial);
-        wall.position.set(
-          (start.x + end.x) / 2,
-          wallHeight / 2,
-          (start.y + end.y) / 2
-        );
-        wall.rotation.y = Math.atan2(dz, dx);
-        scene.add(wall);
-      }
-
-      for (let i = 0; i < wallPoints.length; i += 1) {
-        const nextPoint = wallPoints[(i + 1) % wallPoints.length];
-        addWall(wallPoints[i], nextPoint);
-      }
-
-      const hemiLight = new THREE.HemisphereLight(0xffffff, 0x2d2d2d, 0.7);
-      scene.add(hemiLight);
-
-      const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
-      dirLight.position.set(6, 12, 6);
-      scene.add(dirLight);
-
       const clock = new THREE.Clock();
-      const gameStartTime = performance.now();
+      let gameStartTime;
       const keys = {
         w: false,
         a: false,
@@ -391,14 +378,12 @@
 
       const keyPosition = new THREE.Vector3(5.07, 0, -7.85);
       const keyPickupRadius = 0.8;
-      let keyObject = null;
       let keyCollected = false;
       const messageHold = 0.8;
       const messageFade = 2.5;
       let messageTimer = 0;
       let doorLockedTimer = 0;
       const meowLoopInterval = 3;
-      let meowLoopTimer = 0;
       const doorPosition = new THREE.Vector3(-4.17, 0, 9.7);
       const doorPromptRadius = 2;
       const tablePosition = new THREE.Vector3(5, 0, 5);
@@ -410,8 +395,9 @@
         0,
         (tableHitboxMin.z + tableHitboxMax.z) / 2
       );
-      let doorObject = null;
-      let tableModel = null;
+      const contactShadow = dressVault(scene, floor, tablePosition, doorPosition);
+      const playerShadow = contactShadow(2.45);
+      const zombieShadow = contactShadow(2.65);
       let tableHitbox = null;
       let playerHitbox = null;
       let zombieTargetMarker = null;
@@ -574,268 +560,85 @@
       });
 
       const loader = new GLTFLoader();
-      const idleMaterial = new THREE.MeshStandardMaterial({ color: 0x2ecc71 });
-      const walkMaterial = new THREE.MeshStandardMaterial({
-        color: 0x2ecc71,
-        skinning: true,
+      const loadClip = name => loader.loadAsync("./ModelsandAnimations/" + name + ".glb");
+      const [idle, forward, backward, infected] = await Promise.all(
+        ["Chrosidle", "Walkingchros", "Walkingchrosbackwards", "Zombiewalk"].map(loadClip)
+      );
+      const technician = fitCostume(idle.scene, false);
+      technician.rotation.y = Math.PI;
+      player.add(technician);
+      const mixer = new THREE.AnimationMixer(technician);
+      const [rest, walk, retreat] = [idle, forward, backward].map(
+        gltf => mixer.clipAction(gltf.animations[0])
+      );
+      let currentAction = rest.play();
+      let zombieModel = fitCostume(infected.scene, true);
+      let zombieMixer, zombieAction, zombieHitbox, zombieHurtbox;
+      zombieModel.position.copy(keyPosition);
+      zombieModel.rotation.y = Math.PI;
+      zombieFacingYaw = Math.PI;
+      zombieFacingInitialized = true;
+      scene.add(zombieModel);
+      zombieMixer = new THREE.AnimationMixer(zombieModel);
+      zombieAction = zombieMixer.clipAction(infected.animations[0]).play();
+      zombieAction.timeScale = 1.716;
+      const hitboxGeometry = new THREE.CapsuleGeometry(
+        zombieHitboxRadius,
+        zombieHitboxLength,
+        4,
+        12
+      );
+      const hitboxMaterial = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.6,
       });
-      const zombieMaterial = new THREE.MeshStandardMaterial({
+      zombieHitbox = new THREE.Mesh(hitboxGeometry, hitboxMaterial);
+      zombieHitbox.visible = debugMode;
+      zombieHitbox.position.set(
+        zombieModel.position.x,
+        zombieModel.position.y + zombieHitboxYOffset,
+        zombieModel.position.z
+      );
+      scene.add(zombieHitbox);
+      const hurtboxGeometry = new THREE.CapsuleGeometry(
+        zombieHurtboxRadius,
+        zombieHurtboxLength,
+        4,
+        12
+      );
+      const hurtboxMaterial = new THREE.MeshBasicMaterial({
         color: 0xff3b3b,
-        skinning: true,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.6,
       });
-      const tableMaterial = new THREE.MeshStandardMaterial({ color: 0xc8a26a });
-      let idleModel = null;
-      let idleMixer = null;
-      let idleAction = null;
-      let walkModel = null;
-      let walkMixer = null;
-      let walkAction = null;
-      let walkBackModel = null;
-      let walkBackMixer = null;
-      let walkBackAction = null;
-      let zombieModel = null;
-      let zombieMixer = null;
-      let zombieAction = null;
-      let zombieHitbox = null;
-      let zombieHurtbox = null;
+      zombieHurtbox = new THREE.Mesh(hurtboxGeometry, hurtboxMaterial);
+      zombieHurtbox.visible = debugMode;
+      zombieHurtbox.position.set(
+        zombieModel.position.x,
+        zombieModel.position.y + zombieHurtboxYOffset,
+        zombieModel.position.z
+      );
+      scene.add(zombieHurtbox);
 
-      function setupPlayerModel(scene, material, rotationY = 0, yOffset = 0) {
-        scene.traverse((child) => {
-          if (child.isMesh) {
-            child.material = material;
-          }
-        });
-        scene.scale.setScalar(1 / 3);
-        if (rotationY !== 0) {
-          scene.rotation.y = rotationY;
-        }
-        const bounds = new THREE.Box3().setFromObject(scene);
-        scene.position.y += -bounds.min.y + yOffset;
+
+      const keyObject = new THREE.Group();
+      keyObject.position.copy(keyPosition);
+      const brass = new THREE.MeshStandardMaterial({
+        color: 0xffcc43, emissive: 0xffae19, emissiveIntensity: .85, metalness: .28
+      });
+      function keyPart(shape, x, z) {
+        const part = new THREE.Mesh(shape, brass);
+        part.position.set(x, .105, z);
+        keyObject.add(part);
       }
-
-      loader.load(
-        "./ModelsandAnimations/Chrosidle.glb",
-        (gltf) => {
-          setupPlayerModel(gltf.scene, idleMaterial, Math.PI, -0.17);
-          idleModel = gltf.scene;
-          player.add(idleModel);
-          if (gltf.animations && gltf.animations.length > 0) {
-            idleMixer = new THREE.AnimationMixer(idleModel);
-            const clip =
-              THREE.AnimationClip.findByName(gltf.animations, "Idle") ||
-              gltf.animations[0];
-            idleAction = idleMixer.clipAction(clip);
-            idleAction.loop = THREE.LoopRepeat;
-            idleAction.play();
-          }
-        },
-        undefined,
-        (error) => {
-          console.error("Failed to load ModelsandAnimations/Chrosidle.glb:", error);
-        }
-      );
-
-      loader.load(
-        "./ModelsandAnimations/Walkingchros.glb",
-        (gltf) => {
-          setupPlayerModel(gltf.scene, walkMaterial, Math.PI, -0.17);
-          walkModel = gltf.scene;
-          walkModel.visible = false;
-          player.add(walkModel);
-          if (gltf.animations && gltf.animations.length > 0) {
-            walkMixer = new THREE.AnimationMixer(walkModel);
-            const clip =
-              THREE.AnimationClip.findByName(gltf.animations, "Walk") ||
-              gltf.animations[0];
-            walkAction = walkMixer.clipAction(clip);
-            walkAction.loop = THREE.LoopRepeat;
-            walkAction.play();
-            walkAction.timeScale = 0;
-          }
-        },
-        undefined,
-        (error) => {
-          console.error(
-            "Failed to load ModelsandAnimations/Walkingchros.glb:",
-            error
-          );
-        }
-      );
-
-      loader.load(
-        "./ModelsandAnimations/Walkingchrosbackwards.glb",
-        (gltf) => {
-          setupPlayerModel(gltf.scene, walkMaterial, Math.PI, -0.17);
-          walkBackModel = gltf.scene;
-          walkBackModel.visible = false;
-          player.add(walkBackModel);
-          if (gltf.animations && gltf.animations.length > 0) {
-            walkBackMixer = new THREE.AnimationMixer(walkBackModel);
-            const clip =
-              THREE.AnimationClip.findByName(gltf.animations, "Walk") ||
-              gltf.animations[0];
-            walkBackAction = walkBackMixer.clipAction(clip);
-            walkBackAction.loop = THREE.LoopRepeat;
-            walkBackAction.play();
-            walkBackAction.timeScale = 0;
-          }
-        },
-        undefined,
-        (error) => {
-          console.error(
-            "Failed to load ModelsandAnimations/Walkingchrosbackwards.glb:",
-            error
-          );
-        }
-      );
-
-      loader.load(
-        "./ModelsandAnimations/Zombiewalk.glb",
-        (gltf) => {
-          setupPlayerModel(gltf.scene, zombieMaterial, Math.PI, -0.32);
-          zombieModel = gltf.scene;
-          zombieFacingYaw = zombieModel.rotation.y;
-          zombieFacingInitialized = true;
-          zombieModel.position.set(
-            keyPosition.x,
-            zombieModel.position.y,
-            keyPosition.z
-          );
-          if (zombieTargetMarker) {
-            zombieTargetMarker.position.set(
-              zombieModel.position.x,
-              zombieModel.position.y + zombieHitboxYOffset,
-              zombieModel.position.z
-            );
-          }
-          scene.add(zombieModel);
-          const hitboxGeometry = new THREE.CapsuleGeometry(
-            zombieHitboxRadius,
-            zombieHitboxLength,
-            4,
-            12
-          );
-          const hitboxMaterial = new THREE.MeshBasicMaterial({
-            color: 0xffffff,
-            wireframe: true,
-            transparent: true,
-            opacity: 0.6,
-          });
-          zombieHitbox = new THREE.Mesh(hitboxGeometry, hitboxMaterial);
-          zombieHitbox.visible = debugMode;
-          zombieHitbox.position.set(
-            zombieModel.position.x,
-            zombieModel.position.y + zombieHitboxYOffset,
-            zombieModel.position.z
-          );
-          scene.add(zombieHitbox);
-          const hurtboxGeometry = new THREE.CapsuleGeometry(
-            zombieHurtboxRadius,
-            zombieHurtboxLength,
-            4,
-            12
-          );
-          const hurtboxMaterial = new THREE.MeshBasicMaterial({
-            color: 0xff3b3b,
-            wireframe: true,
-            transparent: true,
-            opacity: 0.6,
-          });
-          zombieHurtbox = new THREE.Mesh(hurtboxGeometry, hurtboxMaterial);
-          zombieHurtbox.visible = debugMode;
-          zombieHurtbox.position.set(
-            zombieModel.position.x,
-            zombieModel.position.y + zombieHurtboxYOffset,
-            zombieModel.position.z
-          );
-          scene.add(zombieHurtbox);
-          if (gltf.animations && gltf.animations.length > 0) {
-            zombieMixer = new THREE.AnimationMixer(zombieModel);
-            const clip =
-              THREE.AnimationClip.findByName(gltf.animations, "Walk") ||
-              gltf.animations[0];
-            zombieAction = zombieMixer.clipAction(clip);
-            zombieAction.loop = THREE.LoopRepeat;
-            zombieAction.play();
-            zombieAction.timeScale = 1.716;
-          }
-        },
-        undefined,
-        (error) => {
-          console.error(
-            "Failed to load ModelsandAnimations/Zombiewalk.glb:",
-            error
-          );
-        }
-      );
-
-      const keyMaterial = new THREE.MeshStandardMaterial({ color: 0xffd84a });
-      loader.load(
-        "./ModelsandAnimations/Key.glb",
-        (gltf) => {
-          gltf.scene.traverse((child) => {
-            if (child.isMesh) {
-              child.material = keyMaterial;
-            }
-          });
-          keyObject = gltf.scene;
-          keyObject.scale.setScalar(1 / 3);
-          keyObject.position.set(keyPosition.x, 0, keyPosition.z);
-          const bounds = new THREE.Box3().setFromObject(keyObject);
-          keyObject.position.y = -bounds.min.y;
-          scene.add(keyObject);
-        },
-        undefined,
-        (error) => {
-          console.error("Failed to load ModelsandAnimations/Key.glb:", error);
-        }
-      );
-
-      const doorMaterial = new THREE.MeshStandardMaterial({ color: 0x6b4a2b });
-      loader.load(
-        "./ModelsandAnimations/Door.glb",
-        (gltf) => {
-          gltf.scene.traverse((child) => {
-            if (child.isMesh) {
-              child.material = doorMaterial;
-            }
-          });
-          doorObject = gltf.scene;
-          doorObject.scale.setScalar(1 / 3);
-          doorObject.position.copy(doorPosition);
-          const bounds = new THREE.Box3().setFromObject(doorObject);
-          doorObject.position.y = doorPosition.y - bounds.min.y;
-          scene.add(doorObject);
-        },
-        undefined,
-        (error) => {
-          console.error("Failed to load ModelsandAnimations/Door.glb:", error);
-        }
-      );
-
-      loader.load(
-        "./ModelsandAnimations/table.glb",
-        (gltf) => {
-          gltf.scene.traverse((child) => {
-            if (child.isMesh) {
-              child.material = tableMaterial;
-            }
-          });
-          tableModel = gltf.scene;
-          tableModel.scale.setScalar(1 / 3);
-          const bounds = new THREE.Box3().setFromObject(tableModel);
-          tableModel.position.set(
-            tablePosition.x,
-            tablePosition.y - bounds.min.y,
-            tablePosition.z
-          );
-          scene.add(tableModel);
-        },
-        undefined,
-        (error) => {
-          console.error("Failed to load ModelsandAnimations/table.glb:", error);
-        }
-      );
+      keyPart(new THREE.TorusGeometry(.19, .055, 8, 20).rotateX(Math.PI/2), -.32, 0);
+      keyPart(new THREE.BoxGeometry(.66, .085, .092), .18, 0);
+      for (const x of [.29, .47]) keyPart(new THREE.BoxGeometry(.084,.09,.19), x, .101);
+      keyObject.rotation.y = -.54;
+      scene.add(keyObject);
 
       function isInsideHallway(x, z) {
         let inside = false;
@@ -1322,7 +1125,7 @@
       }
 
       function checkKeyPickup() {
-        if (keyCollected || !keyObject) {
+        if (keyCollected) {
           return;
         }
         const dx = player.position.x - keyObject.position.x;
@@ -1418,17 +1221,7 @@
       function setDebugAxisMode(enabled) {
         debugAxisMode = enabled;
         axisMarker.visible = debugAxisMode;
-        if (debugAxisMode) {
-          if (idleModel) {
-            idleModel.visible = false;
-          }
-          if (walkModel) {
-            walkModel.visible = false;
-          }
-          if (walkBackModel) {
-            walkBackModel.visible = false;
-          }
-        }
+        technician.visible = !enabled;
       }
 
       function updateAxisMarker() {
@@ -1455,36 +1248,16 @@
           bgAudio.currentTime = 0;
         }
         if (meowAudio) {
-          meowAudio.currentTime = 0;
-          meowAudio.play().catch(() => {});
-        }
-        meowLoopTimer = 0;
-      }
-
-      function updateCompletion(delta) {
-        if (!gameComplete || playerDead) {
-          return;
-        }
-        fadeOverlay.style.opacity = "0";
-        endMessage.style.opacity = "1";
-        if (meowAudio) {
-          meowLoopTimer += delta;
-          if (meowLoopTimer >= meowLoopInterval) {
-            meowLoopTimer -= meowLoopInterval;
+          const playMeow = () => {
             meowAudio.currentTime = 0;
             meowAudio.play().catch(() => {});
-          }
+          };
+          playMeow();
+          setInterval(playMeow, meowLoopInterval * 1000);
         }
       }
 
       function updateDoorInteraction() {
-        if (!doorObject) {
-          doorPrompt.style.opacity = "0";
-          doorLocked.style.opacity = "0";
-          doorLockedTimer = 0;
-          ePressed = false;
-          return;
-        }
 
         if (playerDead) {
           doorPrompt.style.opacity = "0";
@@ -1655,57 +1428,36 @@
       }
 
       function updateWalkAnimation(delta) {
-        if (debugAxisMode) {
-          if (idleModel) {
-            idleModel.visible = false;
-          }
-          if (walkModel) {
-            walkModel.visible = false;
-          }
-          if (walkBackModel) {
-            walkBackModel.visible = false;
-          }
-          if (walkAction) {
-            walkAction.timeScale = 0;
-          }
-          if (walkBackAction) {
-            walkBackAction.timeScale = 0;
-          }
-          if (walkMixer) {
-            walkMixer.update(delta);
-          }
-          if (walkBackMixer) {
-            walkBackMixer.update(delta);
-          }
-          return;
+        let action = rest;
+        if (!playerDead && !gameComplete && keys.w !== keys.s) {
+          action = keys.w ? walk : retreat;
         }
-        const walkingForward =
-          keys.w && !keys.s && !gameComplete && !playerDead;
-        const walkingBackward =
-          keys.s && !keys.w && !gameComplete && !playerDead;
-        const useWalkModel = walkingForward && Boolean(walkModel);
-        const useWalkBackModel = walkingBackward && Boolean(walkBackModel);
-        if (walkModel) {
-          walkModel.visible = useWalkModel;
+        if (currentAction !== action) {
+          currentAction.stop();
+          currentAction = action.reset().play();
         }
-        if (walkBackModel) {
-          walkBackModel.visible = useWalkBackModel;
+        mixer.update(delta);
+        playerShadow.position.set(player.position.x, .032, player.position.z);
+        zombieShadow.visible = Boolean(zombieModel);
+        if (zombieModel) {
+          zombieShadow.position.set(zombieModel.position.x, .032, zombieModel.position.z);
         }
-        if (idleModel) {
-          idleModel.visible = !(useWalkModel || useWalkBackModel);
-        }
-        if (idleMixer && idleAction) {
-          idleAction.timeScale = idleModel && idleModel.visible ? 1 : 0;
-          idleMixer.update(delta);
-        }
-        if (walkMixer && walkAction) {
-          walkAction.timeScale = useWalkModel ? 1 : 0;
-          walkMixer.update(delta);
-        }
-        if (walkBackMixer && walkBackAction) {
-          walkBackAction.timeScale = useWalkBackModel ? 1 : 0;
-          walkBackMixer.update(delta);
-        }
+      }
+
+      // Preserve the cut positions while keeping the actor in shot at the edges.
+      const focus = new THREE.Vector3();
+      function framePlayer() {
+        if (enableDeveloperFeatures && debugMode) return;
+        const preset = getCameraPresetForPosition(player.position.x, player.position.z).preset;
+        focus.copy(player.position).sub(camera.position);
+        const horizontal = Math.hypot(focus.x, focus.z);
+        const pitch = Math.atan2(1.74 - camera.position.y, horizontal);
+        const yaw = Math.atan2(-focus.x, -focus.z);
+        const margin = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect * .53);
+        const offset = normalizeAngle(yaw - preset.rotation.y);
+        const correction = offset - THREE.MathUtils.clamp(offset, -margin, margin);
+        const tilt = THREE.MathUtils.clamp(preset.rotation.x, pitch - .18, pitch + .18);
+        camera.rotation.set(tilt, preset.rotation.y + correction, 0);
       }
 
       function updateZombieMovement(delta) {
@@ -1946,7 +1698,7 @@
       }
 
       function render() {
-        const delta = clock.getDelta();
+        const delta = Math.min(clock.getDelta(), .1);
         if (!gameComplete && !playerDead) {
           updatePlayer(delta);
           updateZombieMovement(delta);
@@ -1954,6 +1706,7 @@
           checkZombieCollision();
           updateCameraByQuadrant();
           updateCamera(delta);
+          framePlayer();
         }
         updateWalkAnimation(delta);
         updateAxisMarker();
@@ -1962,18 +1715,21 @@
         updatePickupMessage(delta);
         updateDoorLockedMessage(delta);
         updateDeath(delta);
-        updateCompletion(delta);
         updateDebugHud();
         renderer.render(scene, camera);
-        requestAnimationFrame(render);
+        if ((!playerDead || deathFadeAlpha < 1) && !gameComplete) {
+          requestAnimationFrame(render);
+        }
       }
 
       updateCameraByQuadrant(true);
+      gameStartTime = performance.now();
       render();
 
       window.addEventListener("resize", () => {
         camera.aspect = window.innerWidth / window.innerHeight;
         camera.updateProjectionMatrix();
+        setResolution();
         renderer.setSize(window.innerWidth, window.innerHeight);
       });
     </script>
