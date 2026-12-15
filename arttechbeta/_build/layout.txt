@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title}</title>
+  <meta name="description" content="{description}">
+  {meta}
+  <script type="application/ld+json">{schema}</script>
+  <link rel="stylesheet" href="@/style.css">
+  <script>document.documentElement.classList.add('js')</script>
+</head>
+<body id="home">
+<header>
+  <div class="wrap bar">
+    <a href="@/" class="brand" aria-label="Art Tech Automotive Repair home"><b>ART<span>TECH</span></b><small>Automotive Repair</small></a>
+    <a class="phone" href="{tel}"><img src="@/assets/phone.svg" alt="">{phone}</a>
+    <button id="menu" aria-label="Toggle navigation" aria-controls="links" aria-expanded="false"><img src="@/assets/menu.svg" alt=""></button>
+    <nav id="links" aria-label="Main">{menu}</nav>
+  </div>
+</header>
+<main>{body}</main>
+<footer id="contact">
+  <div class="wrap split block">
+    <div><div class="label">Contact us</div><h2>Talk to the shop</h2><a class="button" href="{tel}"><img src="@/assets/phone.svg" alt="">{phone}</a></div>
+    <div><h3>Art Tech Automotive Repair</h3><p>840 Remington Rd, Schaumburg, IL 60173<br>{hours} · Closed weekends</p><a href="mailto:{email}">{email}</a> · <a href="{maps}">Get directions ↗</a></div>
+  </div>
+</footer>
+<script>
+  const menu = document.querySelector('#menu');
+  const links = document.querySelector('#links');
+  function toggleMenu(open) {{
+    menu.setAttribute('aria-expanded', String(open));
+    links.classList.toggle('open', open);
+  }}
+  menu.onclick = () => toggleMenu(!links.classList.contains('open'));
+  document.addEventListener('keydown', event => {{
+    if (event.key === 'Escape' && links.classList.contains('open')) {{
+      toggleMenu(false);
+      menu.focus();
+    }}
+  }});
+  document.addEventListener('focusin', e => {{
+    if (!links.contains(e.target) && e.target !== menu) toggleMenu(false);
+  }});
+</script>
+</body>
+</html>

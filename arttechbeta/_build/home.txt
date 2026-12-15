@@ -1,0 +1,36 @@
+
+  <section class="hero">
+    <div class="wrap">
+      <div class="label">Schaumburg, Illinois</div>
+      <h1>Auto repair.<br><em>Done right.</em></h1>
+      <p>Mechanical repair, maintenance and collision work at Art Tech in Schaumburg.</p>
+      <div class="actions">
+        <a class="button" href="tel:+18473104377"><img src="@/assets/phone.svg" alt="">Call to schedule</a>
+        <a class="button outline" href="@/services/">Our services<img src="@/assets/arrow-right.svg" alt=""></a>
+      </div>
+    </div>
+  </section>
+  <div class="strip">
+    <div class="wrap facts">
+      <a href="{maps}" target="_blank" rel="noopener">
+        <img src="@/assets/map-pin.svg" alt=""><div><strong>Visit the shop</strong>840 Remington Rd, Schaumburg, IL</div><img src="@/assets/arrow-up-right.svg" alt="Open map">
+      </a>
+      <div><img src="@/assets/clock-3.svg" alt=""><div><strong>Shop hours</strong>{hours}</div></div>
+      <a href="mailto:info@arttechauto.com"><img src="@/assets/mail.svg" alt=""><div><strong>Email us</strong>info@arttechauto.com</div><img src="@/assets/arrow-up-right.svg" alt=""></a>
+    </div>
+  </div>
+  <section id="services" class="wrap block">
+    <div class="label">What we do</div>
+    <h2>Our services</h2>
+    {directory}
+    <a class="more" href="@/services/">Explore all services →</a>
+  </section>
+  <section id="about"><div class="wrap split block">
+    <div><div class="label">About Art Tech</div><h2>Mechanical and collision repair under one roof</h2></div>
+    <div><p>From pre-purchase inspections to engine and transmission swaps, our team works on the mechanical systems that keep your vehicle running.</p>
+    <p>After a collision, bring your estimate to our Remington Road shop to discuss frame repairs, bodywork and paint.</p>
+    <a class="more" href="@/about-us/">About our shop →</a></div></div>
+  </section>
+  <section id="faq" class="wrap split block"><div><div class="label">FAQ</div><h2>Before your visit</h2></div>
+    <div>{questions}<a class="more" href="@/faq/">More questions →</a></div>
+  </section>
